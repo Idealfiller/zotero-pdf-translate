@@ -493,6 +493,22 @@ function onPrefsEvents(type: string, fromElement: boolean = true) {
             `#${makeId("wordServicesSecret")}`,
           ) as HTMLInputElement
         ).value = secretCheckResult.secret;
+
+        // Update word service config button
+        const statusButton = doc.querySelector(
+          `#${makeId("wordServicesStatus")}`,
+        ) as XUL.Button | null;
+        const service =
+          addon.data.translate.services.getServiceById(serviceId);
+        if (statusButton && service?.config) {
+          statusButton.hidden = false;
+          statusButton.label = getString("service-dialog-config");
+          statusButton.onclick = (_ev) => {
+            createServiceSettingsDialog(service);
+          };
+        } else if (statusButton) {
+          statusButton.hidden = true;
+        }
       }
       break;
     case "setSourceLanguage":
