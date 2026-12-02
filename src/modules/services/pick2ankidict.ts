@@ -67,6 +67,26 @@ const BROWSER_UA =
 
 const HTTP_TIMEOUT_MS = 8000;
 
+// 缓存每个词的富文本卡片 HTML，供 popup.ts 渲染 Pick2Anki 风格背景卡片
+const HTML_CACHE = new Map<string, string>();
+const MAX_CACHE_SIZE = 120;
+
+export function getPick2AnkiHtml(word: string): string | null {
+  const key = word.trim().toLowerCase();
+  if (!key) return null;
+  return HTML_CACHE.get(key) ?? null;
+}
+
+function setHtmlCache(word: string, html: string) {
+  const key = word.trim().toLowerCase();
+  if (!key) return;
+  if (HTML_CACHE.size >= MAX_CACHE_SIZE) {
+    const oldest = HTML_CACHE.keys().next().value;
+    if (oldest !== undefined) HTML_CACHE.delete(oldest);
+  }
+  HTML_CACHE.set(key, html);
+}
+
 function readConfig(): Pick2AnkiConfig {
   const enabledSources = ALL_SOURCES.filter(
     (id) => getPref(`pick2ankidict.${id}` as any) !== false,
@@ -93,6 +113,31 @@ function readConfig(): Pick2AnkiConfig {
 function cleanText(text?: string | null): string {
   if (!text) return "";
   return text.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightWordInSentence(sentence: string, word: string): string {
+  const safeSentence = escapeHtml(sentence);
+  const trimmed = word.trim();
+  if (!trimmed) return safeSentence;
+  try {
+    const re = new RegExp(`\\b(${escapeRegex(escapeHtml(trimmed))})\\b`, "gi");
+    return safeSentence.replace(re, '<strong style="font-weight:700;color:#111827;">$1</strong>');
+  } catch {
+    return safeSentence;
+  }
 }
 
 function slugify(word: string): string {
@@ -266,7 +311,7 @@ async function lookupYoudao(word: string): Promise<DictResult | null> {
     examples,
     extras,
     source: "youdao",
-    sourceName: "有道/柯林斯",
+    sourceName: "有道词典（含柯林斯英汉双解）",
     sourceUrl,
   };
 }
@@ -322,7 +367,7 @@ async function lookupBing(word: string): Promise<DictResult | null> {
     definitions,
     extras,
     source: "bing",
-    sourceName: "必应词典",
+    sourceName: "必应英汉词典",
     sourceUrl,
   };
 }
@@ -442,7 +487,7 @@ async function lookupCollins(word: string): Promise<DictResult | null> {
     audioUrl: mp3 ? { uk: mp3 } : undefined,
     definitions,
     source: "collins",
-    sourceName: "柯林斯官网",
+    sourceName: "柯林斯英汉双解",
     sourceUrl,
   };
 }
@@ -511,7 +556,7 @@ async function lookupOxford(word: string): Promise<DictResult | null> {
     audioUrl: ukMp3 || usMp3 ? { uk: ukMp3, us: usMp3 } : undefined,
     definitions,
     source: "oxford",
-    sourceName: "牛津高阶",
+    sourceName: "牛津高阶词典",
     sourceUrl,
   };
 }
@@ -549,20 +594,23 @@ function buildAudioList(
   const audio: { text: string; url: string }[] = [];
   if (ukUrl) {
     audio.push({
-      text: ukPhon ? `英 /${ukPhon.replace(/^\/|\/$/g, "")}/` : "英",
+      text: ukPhon ? `uk /${ukPhon.replace(/^\/|\/$/g, "")}/` : "uk",
       url: ukUrl,
     });
   }
   if (usUrl && usUrl !== ukUrl) {
     audio.push({
-      text: usPhon ? `美 /${usPhon.replace(/^\/|\/$/g, "")}/` : "美",
+      text: usPhon ? `us /${usPhon.replace(/^\/|\/$/g, "")}/` : "us",
       url: usUrl,
     });
   }
   return audio;
 }
 
-function formatResults(results: DictResult[], cfg: Pick2AnkiConfig): string {
+function formatPlainResults(
+  results: DictResult[],
+  cfg: Pick2AnkiConfig,
+): string {
   const sections: string[] = [];
   const activeResults = results.slice(0, cfg.maxSources);
 
@@ -573,8 +621,8 @@ function formatResults(results: DictResult[], cfg: Pick2AnkiConfig): string {
     if (!usPhon && r.phoneticUs) usPhon = r.phoneticUs.replace(/^\/|\/$/g, "");
   }
   const phonParts: string[] = [];
-  if (ukPhon) phonParts.push(`英 /${ukPhon}/`);
-  if (usPhon) phonParts.push(`美 /${usPhon}/`);
+  if (ukPhon) phonParts.push(`uk /${ukPhon}/`);
+  if (usPhon) phonParts.push(`us /${usPhon}/`);
   if (phonParts.length > 0) sections.push(phonParts.join("  "));
 
   for (const r of activeResults) {
@@ -614,6 +662,89 @@ function formatResults(results: DictResult[], cfg: Pick2AnkiConfig): string {
   return sections.join("\n\n").trim();
 }
 
+/**
+ * 渲染 Pick2Anki 风格的结构化富文本卡片 HTML：
+ * - 顶部栏：📖 在线词典 + 蓝字词头
+ * - 分词典卡片：蓝色标题 + 灰色来源链接 + 蓝底白字词性徽章 + 释义
+ * - 浅蓝灰圆角例句框：加粗命中单词 + 蓝字中文翻译
+ */
+function renderPick2AnkiHtml(
+  word: string,
+  results: DictResult[],
+  cfg: Pick2AnkiConfig,
+): string {
+  const activeResults = results.slice(0, cfg.maxSources);
+  const cardsHtml = activeResults
+    .map((r, idx) => {
+      const defs = r.definitions.slice(0, cfg.maxDefsPerSource);
+      const defItemsHtml = defs
+        .map((d) => {
+          const posBadge = d.pos
+            ? `<span style="display:inline-block;background:#1d4ed8;color:#ffffff;font-size:11px;font-weight:600;line-height:1.4;padding:1px 6px;border-radius:4px;margin-right:6px;vertical-align:1px;">${escapeHtml(d.pos)}</span>`
+            : "";
+          const mainDef = d.zh
+            ? `<span style="color:#111827;font-weight:500;">${escapeHtml(d.zh)}</span> <span style="color:#4b5563;">${escapeHtml(d.meaning)}</span>`
+            : `<span style="color:#111827;">${escapeHtml(d.meaning)}</span>`;
+          const inlineEx =
+            cfg.includeExamples && d.example && cfg.maxExamples > 0
+              ? `<div style="margin:4px 0 2px 0;padding:5px 8px;background:#eef3f9;border-radius:6px;font-size:12px;line-height:1.5;color:#1f2937;">▪ ${highlightWordInSentence(d.example, word)}${d.exampleZh ? ` <span style="color:#1d4ed8;">${escapeHtml(d.exampleZh)}</span>` : ""}</div>`
+              : "";
+          return `<div style="margin:6px 0;font-size:13px;line-height:1.55;">${posBadge}${mainDef}${inlineEx}</div>`;
+        })
+        .join("");
+
+      let moreExamplesHtml = "";
+      if (
+        cfg.includeExamples &&
+        cfg.maxExamples > 0 &&
+        r.examples &&
+        r.examples.length > 0
+      ) {
+        const exList = r.examples
+          .slice(0, cfg.maxExamples)
+          .map(
+            (ex) =>
+              `<div style="margin:3px 0;font-size:12px;line-height:1.55;color:#1f2937;">▪ ${highlightWordInSentence(ex.en, word)}${ex.zh ? ` <span style="color:#1d4ed8;">${escapeHtml(ex.zh)}</span>` : ""}</div>`,
+          )
+          .join("");
+        moreExamplesHtml = `
+          <div style="margin-top:8px;">
+            <div style="font-size:11px;color:#6b7280;margin-bottom:4px;">更多例句</div>
+            <div style="background:#eef3f9;border-radius:7px;padding:7px 10px;">${exList}</div>
+          </div>`;
+      }
+
+      const extrasHtml =
+        cfg.includeExtras && r.extras && r.extras.length > 0
+          ? `<div style="margin-top:7px;padding-top:6px;border-top:1px dashed #e5e7eb;font-size:11.5px;color:#4b5563;line-height:1.5;">${escapeHtml(r.extras.join(" · "))}</div>`
+          : "";
+
+      const divider =
+        idx > 0 ? "margin-top:10px;padding-top:10px;border-top:1px solid #e5e7eb;" : "";
+
+      return `
+        <div style="${divider}">
+          <div style="font-size:13px;font-weight:700;color:#1d4ed8;line-height:1.4;">${escapeHtml(r.sourceName)}</div>
+          <div style="font-size:11px;color:#9ca3af;margin:2px 0 6px 0;word-break:break-all;">${escapeHtml(r.sourceUrl)}</div>
+          ${defItemsHtml}
+          ${moreExamplesHtml}
+          ${extrasHtml}
+        </div>`;
+    })
+    .join("");
+
+  return `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#111827;text-align:left;user-select:text;-webkit-user-select:text;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 2px 6px 2px;border-bottom:1px solid #e5e7eb;margin-bottom:8px;">
+        <span style="font-size:12px;color:#6b7280;font-weight:500;">📖 在线词典</span>
+        <span style="font-size:13px;font-weight:700;color:#1d4ed8;">${escapeHtml(word)}</span>
+      </div>
+      <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;">
+        ${cardsHtml}
+      </div>
+    </div>`;
+}
+
 async function translate(data: TranslateTask): Promise<void> {
   const word = data.raw.trim();
   if (!word) {
@@ -637,7 +768,8 @@ async function translate(data: TranslateTask): Promise<void> {
   }
 
   data.audio = buildAudioList(word, validResults);
-  data.result = formatResults(validResults, cfg);
+  data.result = formatPlainResults(validResults, cfg);
+  setHtmlCache(word, renderPick2AnkiHtml(word, validResults, cfg));
 }
 
 function config(settings: AllowedSettingsMethods) {
