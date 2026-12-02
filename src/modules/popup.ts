@@ -60,6 +60,11 @@ export function updateReaderPopup() {
   if (task.audio.length > 0 && getPref("showPlayBtn")) {
     audiobox.innerHTML = "";
     updateHidden(audiobox, false);
+    audiobox.style.display = "grid";
+    audiobox.style.gridTemplateColumns =
+      task.audio.length > 1 ? "repeat(2, minmax(0, 1fr))" : "1fr";
+    audiobox.style.gap = "6px";
+    audiobox.style.marginBottom = "4px";
     ztoolkit.UI.appendElement(
       {
         tag: "fragment",
@@ -77,7 +82,14 @@ export function updateReaderPopup() {
               new (ztoolkit.getGlobal("Audio"))(audioData.url).play();
             },
           },
-          styles: { whiteSpace: "nowrap", flexGrow: "1" },
+          styles: {
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            width: "100%",
+            minWidth: "0",
+            margin: "0",
+          },
         })),
       },
       audiobox,
