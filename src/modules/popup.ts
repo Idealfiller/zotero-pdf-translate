@@ -1,3 +1,4 @@
+import { getPick2AnkiHtml } from "./services/pick2ankidict";
 import { SVGIcon } from "../utils/config";
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
@@ -27,6 +28,9 @@ export function updateReaderPopup() {
   const textarea = popup?.querySelector(
     `#${makeId("text")}`,
   ) as HTMLTextAreaElement;
+  const dictCard = popup?.querySelector(
+    `#${makeId("dictcard")}`,
+  ) as HTMLDivElement | null;
   const addToNoteButton = popup?.querySelector(
     `#${makeId("addtonote")}`,
   ) as HTMLDivElement;
@@ -43,6 +47,7 @@ export function updateReaderPopup() {
     updateHidden(audiobox, true);
     updateHidden(translateButton, true);
     updateHidden(textarea, true);
+    if (dictCard) updateHidden(dictCard, true);
     updateHidden(addToNoteButton, true);
     return;
   }
@@ -98,12 +103,31 @@ export function updateReaderPopup() {
       textarea.style.direction = "ltr";
   }
 
-  textarea.hidden = hidePopupTextarea || !hideTranslateButton;
   textarea.value = task.result || task.raw;
   textarea.style.fontSize = `${getPref("fontSize")}px`;
   textarea.style.lineHeight = `${
     Number(getPref("lineHeight")) * Number(getPref("fontSize"))
   }px`;
+
+  const richHtml =
+    task.service === "pick2ankidict" && hideTranslateButton && !hidePopupTextarea
+      ? getPick2AnkiHtml(task.raw)
+      : null;
+
+  if (dictCard && richHtml) {
+    dictCard.innerHTML = richHtml;
+    dictCard.hidden = false;
+    updateHidden(dictCard, false);
+    textarea.hidden = true;
+    updateHidden(textarea, true);
+  } else {
+    if (dictCard) {
+      dictCard.hidden = true;
+      updateHidden(dictCard, true);
+    }
+    updateHidden(textarea, false);
+    textarea.hidden = hidePopupTextarea || !hideTranslateButton;
+  }
 
   const enableAddToNote = getPref("enableNote") as boolean;
   if (
@@ -113,7 +137,9 @@ export function updateReaderPopup() {
     updateHidden(addToNoteButton, true);
   }
 
-  updatePopupSize(popup, textarea);
+  if (!(dictCard && richHtml)) {
+    updatePopupSize(popup, textarea);
+  }
 }
 
 export function buildReaderPopup(
@@ -272,6 +298,30 @@ export function buildReaderPopup(
               },
             },
           ],
+        },
+        {
+          tag: "div",
+          namespace: "html",
+          id: makeId("dictcard"),
+          classList: [`${config.addonRef}-readerpopup`],
+          styles: {
+            display: "none",
+            width: "360px",
+            maxWidth: "420px",
+            maxHeight: "280px",
+            overflowY: "auto",
+            marginInline: "2px",
+            marginTop: "4px",
+            padding: "2px",
+            boxSizing: "border-box",
+          },
+          properties: {
+            hidden: true,
+            onpointerup: (e: Event) => e.stopPropagation(),
+            ondragstart: (e: Event) => e.stopPropagation(),
+            onwheel: (e: Event) => e.stopPropagation(),
+          },
+          ignoreIfExists: true,
         },
         {
           tag: "button",
