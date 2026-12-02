@@ -63,11 +63,10 @@ const ALL_SOURCES: DictSourceId[] = [
 ];
 
 const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
 
 const HTTP_TIMEOUT_MS = 8000;
 
-// 缓存每个词的富文本卡片 HTML，供 popup.ts 渲染 Pick2Anki 风格背景卡片
 const HTML_CACHE = new Map<string, string>();
 const MAX_CACHE_SIZE = 120;
 
@@ -110,9 +109,20 @@ function readConfig(): Pick2AnkiConfig {
   };
 }
 
-function cleanText(text?: string | null): string {
-  if (!text) return "";
+function cleanText(text?: unknown): string {
+  if (typeof text !== "string") return "";
   return text.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+}
+
+function strOf(val: unknown): string {
+  if (typeof val === "string") return cleanText(val);
+  if (Array.isArray(val)) {
+    return val
+      .map((x) => (typeof x === "string" ? cleanText(x) : ""))
+      .filter(Boolean)
+      .join(" ");
+  }
+  return "";
 }
 
 function escapeHtml(str: string): string {
@@ -134,7 +144,10 @@ function highlightWordInSentence(sentence: string, word: string): string {
   if (!trimmed) return safeSentence;
   try {
     const re = new RegExp(`\\b(${escapeRegex(escapeHtml(trimmed))})\\b`, "gi");
-    return safeSentence.replace(re, '<strong style="font-weight:700;color:#111827;">$1</strong>');
+    return safeSentence.replace(
+      re,
+      '<strong style="font-weight:700;color:#111827;">$1</strong>',
+    );
   } catch {
     return safeSentence;
   }
@@ -177,9 +190,6 @@ async function fetchText(url: string): Promise<string> {
   const res = await Zotero.HTTP.request("GET", url, {
     headers: {
       "User-Agent": BROWSER_UA,
-      Accept:
-        "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-      "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     },
     timeout: HTTP_TIMEOUT_MS,
     successCodes: [200],
@@ -188,114 +198,240 @@ async function fetchText(url: string): Promise<string> {
 }
 
 function youdaoVoiceUrl(word: string, type: 1 | 2): string {
-  return `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&type=${type}`;
+  const audioParam = word.trim().replace(/\s+/g, "+");
+  return `https://dict.youdao.com/dictvoice?audio=${audioParam}&type=${type}`;
 }
 
-/* 1. 有道词典 (Youdao JSON API: 柯林斯双解 + 简明释义 + 双语例句 + 发音) */
+/* 1. 有道词典 (Youdao jsonversion=2: collins_primary + expand_ec + ec + blng/auth 例句) */
 async function lookupYoudao(word: string): Promise<DictResult | null> {
-  const apiUrl = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(word)}&doctype=json&jsonversion=4`;
+  const apiUrl = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(word)}&doctype=json&jsonversion=2`;
   const sourceUrl = `https://dict.youdao.com/result?word=${encodeURIComponent(word)}&lang=en`;
   const rawText = await fetchText(apiUrl);
   if (!rawText) return null;
 
-  let json: any;
+  let root: any;
   try {
-    json = JSON.parse(rawText);
+    root = JSON.parse(rawText);
   } catch {
     return null;
   }
+  if (!root || typeof root !== "object") return null;
+  if (root.errorCode && String(root.errorCode) !== "0") return null;
 
   const definitions: DictDefinition[] = [];
   const examples: DictExample[] = [];
   const extras: string[] = [];
+  const exSeen = new Set<string>();
+  const senseSeen = new Set<string>();
+
+  const addExtraEx = (en?: unknown, zh?: unknown) => {
+    const en0 = cleanText(en);
+    const zh0 = cleanText(zh);
+    if (!en0 && !zh0) return;
+    const key = en0 || zh0;
+    if (!exSeen.has(key)) {
+      exSeen.add(key);
+      examples.push({ en: en0, zh: zh0 || undefined });
+    }
+  };
+
+  const attachExamples = (def: DictDefinition, arr: unknown) => {
+    if (!Array.isArray(arr)) return;
+    for (const rawEx of arr) {
+      const en = cleanText(rawEx?.example ?? rawEx?.sentence);
+      const zh = cleanText(rawEx?.sense?.word ?? rawEx?.translation);
+      if (!def.example && en) {
+        def.example = en;
+        def.exampleZh = zh || undefined;
+      }
+      addExtraEx(en, zh);
+    }
+  };
+
+  const pushSense = (
+    pos: string | undefined,
+    zh: string,
+    en: string,
+    exArr: unknown,
+  ) => {
+    const key = `${pos || ""}|${zh}|${en}`;
+    if (senseSeen.has(key) || (!zh && !en)) return;
+    senseSeen.add(key);
+    const def: DictDefinition = { meaning: en || zh };
+    if (zh && en) def.zh = zh;
+    if (pos) def.pos = pos;
+    attachExamples(def, exArr);
+    definitions.push(def);
+  };
+
   let phoneticUk = "";
   let phoneticUs = "";
   const audioUrl: DictAudioUrl = {};
 
-  const simpleWord = json?.simple?.word?.[0];
-  if (simpleWord) {
-    if (simpleWord.ukphone) phoneticUk = cleanText(simpleWord.ukphone);
-    if (simpleWord.usphone) phoneticUs = cleanText(simpleWord.usphone);
-    if (simpleWord.ukspeech) {
-      audioUrl.uk = `https://dict.youdao.com/dictvoice?audio=${simpleWord.ukspeech}`;
+  // 1) 主源 collins_primary（含 derivatives）
+  const gramcats = Array.isArray(root?.collins_primary?.gramcat)
+    ? root.collins_primary.gramcat
+    : [];
+  const cpForms = new Set<string>();
+  for (const gc of gramcats) {
+    const pos = cleanText(gc?.partofspeech) || undefined;
+    if (!phoneticUk && gc?.pronunciation) {
+      phoneticUk = cleanText(gc.pronunciation);
     }
-    if (simpleWord.usspeech) {
-      audioUrl.us = `https://dict.youdao.com/dictvoice?audio=${simpleWord.usspeech}`;
+    if (!audioUrl.uk && typeof gc?.audiourl === "string" && gc.audiourl) {
+      audioUrl.uk = gc.audiourl;
     }
-  }
-
-  const gramcats = json?.collins_primary?.gramcat;
-  if (Array.isArray(gramcats) && gramcats.length > 0) {
-    for (const gram of gramcats) {
-      const pos = cleanText(gram?.partofspeech);
-      if (!phoneticUk && gram?.pronunciation) {
-        phoneticUk = cleanText(gram.pronunciation);
+    if (Array.isArray(gc?.forms)) {
+      for (const f of gc.forms) {
+        const form = cleanText(f?.form);
+        if (form) cpForms.add(form);
       }
-      if (!audioUrl.uk && gram?.audiourl) {
-        audioUrl.uk = gram.audiourl;
-      }
-      if (!Array.isArray(gram?.senses)) continue;
-      for (const sense of gram.senses) {
-        const enDef = cleanText(sense?.definition);
-        const zhDef = cleanText(sense?.word);
-        const exEn = cleanText(sense?.examples?.[0]?.example);
-        const exZh = cleanText(sense?.examples?.[0]?.sense?.word);
-        if (enDef || zhDef) {
-          definitions.push({
-            pos: pos || undefined,
-            meaning: enDef || zhDef,
-            zh: enDef && zhDef ? zhDef : undefined,
-            example: exEn || undefined,
-            exampleZh: exZh || undefined,
-          });
+    }
+    if (Array.isArray(gc?.senses)) {
+      for (const s of gc.senses) {
+        pushSense(pos, cleanText(s?.word), cleanText(s?.definition), s?.examples);
+        if (Array.isArray(s?.derivatives)) {
+          for (const d of s.derivatives) {
+            const dPos = cleanText(d?.partofspeech) || pos;
+            if (Array.isArray(d?.sense)) {
+              for (const ds of d.sense) {
+                pushSense(
+                  dPos,
+                  cleanText(ds?.word),
+                  cleanText(ds?.definition),
+                  ds?.examples,
+                );
+              }
+            }
+            pushSense(dPos, cleanText(d?.word), cleanText(d?.definition), d?.examples);
+          }
         }
       }
     }
   }
+  if (cpForms.size > 0) {
+    extras.push("词形: " + Array.from(cpForms).slice(0, 8).join("; "));
+  }
 
-  const ecWord = json?.ec?.word?.[0];
-  if (ecWord) {
-    if (!phoneticUk && ecWord.ukphone) phoneticUk = cleanText(ecWord.ukphone);
-    if (!phoneticUs && ecWord.usphone) phoneticUs = cleanText(ecWord.usphone);
-    if (!audioUrl.uk && ecWord.ukspeech) {
-      audioUrl.uk = `https://dict.youdao.com/dictvoice?audio=${ecWord.ukspeech}`;
-    }
-    if (!audioUrl.us && ecWord.usspeech) {
-      audioUrl.us = `https://dict.youdao.com/dictvoice?audio=${ecWord.usspeech}`;
-    }
-    if (definitions.length === 0 && Array.isArray(ecWord.trs)) {
-      for (const trItem of ecWord.trs) {
-        const rawLine = cleanText(trItem?.tr?.[0]?.l?.i?.[0]);
-        if (!rawLine) continue;
-        const posMatch = rawLine.match(/^([a-zA-Z]+\.)\s*(.+)$/);
-        if (posMatch) {
-          definitions.push({ pos: posMatch[1], meaning: posMatch[2] });
-        } else {
-          definitions.push({ meaning: rawLine });
+  // 2) 音标补充：simple + ec
+  const simp = Array.isArray(root?.simple?.word) ? root.simple.word[0] : null;
+  const ecWord = Array.isArray(root?.ec?.word) ? root.ec.word[0] : null;
+  if (!phoneticUk) {
+    phoneticUk =
+      cleanText(simp?.ukphone) ||
+      cleanText(ecWord?.ukphone) ||
+      cleanText(root?.ec?.phonetic);
+  }
+  if (!phoneticUs) {
+    phoneticUs = cleanText(simp?.usphone) || cleanText(ecWord?.usphone);
+  }
+
+  // 3) 兜底释义：优先 expand_ec，再回退 ec.word[0].trs
+  if (definitions.length === 0) {
+    const expGroups = Array.isArray(root?.expand_ec?.word)
+      ? root.expand_ec.word
+      : [];
+    const fallbackForms: string[] = [];
+    const examSet = new Set<string>();
+
+    if (expGroups.length > 0) {
+      for (const g of expGroups) {
+        const gpos = cleanText(g?.pos);
+        if (Array.isArray(g?.wfs)) {
+          for (const wf of g.wfs) {
+            const name = cleanText(wf?.name);
+            const value = cleanText(wf?.value);
+            if (name && value) fallbackForms.push(`${name}: ${value}`);
+          }
+        }
+        if (Array.isArray(g?.transList)) {
+          for (const t of g.transList) {
+            const trans = cleanText(t?.trans ?? t?.tran);
+            if (!trans) continue;
+            const pos = cleanText(t?.content?.detailPos) || gpos || undefined;
+            const def: DictDefinition = { meaning: trans, pos };
+            const sents = Array.isArray(t?.content?.sents)
+              ? t.content.sents
+              : [];
+            if (sents.length > 0) {
+              const st = sents[0];
+              def.example =
+                cleanText(st?.sentOrig ?? st?.sentSpeech ?? st?.sentence) ||
+                undefined;
+              def.exampleZh =
+                cleanText(st?.sentTrans ?? st?.sentenceTrans) || undefined;
+            }
+            definitions.push(def);
+            if (Array.isArray(t?.content?.examType)) {
+              for (const et of t.content.examType) {
+                const tag = cleanText(et?.zh) || cleanText(et?.en);
+                if (tag) examSet.add(tag);
+              }
+            }
+          }
+        }
+      }
+    } else if (ecWord) {
+      if (Array.isArray(ecWord.trs)) {
+        for (const item of ecWord.trs) {
+          if (!Array.isArray(item?.tr)) continue;
+          for (const tr of item.tr) {
+            const text = strOf(tr?.l?.i);
+            if (!text) continue;
+            const m = text.match(
+              /^\s*((?:n|v|vt|vi|adj|adv|prep|pron|conj|int|num|art|abbr|aux)\.)\s*/i,
+            );
+            definitions.push({
+              pos: m ? m[1] : undefined,
+              meaning: m ? text.slice(m[0].length).trim() : text,
+            });
+          }
+        }
+      }
+      if (Array.isArray(ecWord.wfs)) {
+        for (const rawWf of ecWord.wfs) {
+          const name = cleanText(rawWf?.wf?.name);
+          const value = cleanText(rawWf?.wf?.value);
+          if (name && value) fallbackForms.push(`${name}: ${value}`);
         }
       }
     }
-    if (Array.isArray(ecWord.wfs) && ecWord.wfs.length > 0) {
-      const forms = ecWord.wfs
-        .map((w: any) =>
-          w?.wf?.name && w?.wf?.value ? `${w.wf.name}: ${w.wf.value}` : "",
-        )
-        .filter(Boolean);
-      if (forms.length > 0) extras.push(forms.join(" | "));
+
+    if (fallbackForms.length > 0 && cpForms.size === 0) {
+      extras.push("词形: " + fallbackForms.slice(0, 8).join("; "));
+    }
+    if (examSet.size > 0) {
+      extras.push("考试范围: " + Array.from(examSet).slice(0, 8).join(" / "));
     }
   }
 
-  if (Array.isArray(json?.ec?.exam_type) && json.ec.exam_type.length > 0) {
-    extras.unshift(json.ec.exam_type.join(" / "));
+  // 4) 常用短语 + 双语例句补充（blng_sents_part + auth_sents_part）
+  if (Array.isArray(root?.phrs?.phrs)) {
+    const phrs: string[] = [];
+    for (const rawP of root.phrs.phrs) {
+      const phr = rawP?.phr ?? rawP;
+      const head = strOf(phr?.headword?.l?.i);
+      if (!head || head.length > 60) continue;
+      const tr0 = Array.isArray(phr?.trs) ? phr.trs[0] : null;
+      const transl = strOf(tr0?.tr?.l?.i);
+      phrs.push(transl ? `${head} → ${transl}` : head);
+    }
+    if (phrs.length > 0) {
+      extras.push("常用短语: " + phrs.slice(0, 4).join("; "));
+    }
   }
 
-  const sentPairs = json?.blng_sents_part?.["sentence-pair"];
-  if (Array.isArray(sentPairs)) {
-    for (const pair of sentPairs.slice(0, 3)) {
-      const en = cleanText(pair?.sentence);
-      const zh = cleanText(pair?.["sentence-translation"]);
-      if (en) examples.push({ en, zh: zh || undefined });
-    }
+  const blngPairs = Array.isArray(root?.blng_sents_part?.["sentence-pair"])
+    ? root.blng_sents_part["sentence-pair"]
+    : [];
+  const authPairs = Array.isArray(root?.auth_sents_part?.["sentence-pair"])
+    ? root.auth_sents_part["sentence-pair"]
+    : [];
+  for (const sp of [...blngPairs, ...authPairs]) {
+    addExtraEx(
+      sp?.["sentence-eng"] ?? sp?.sentence ?? sp?.sentenceEng,
+      sp?.["sentence-translation"] ?? sp?.sentenceTrans,
+    );
   }
 
   if (definitions.length === 0) return null;
@@ -308,8 +444,8 @@ async function lookupYoudao(word: string): Promise<DictResult | null> {
     phoneticUs: phoneticUs || undefined,
     audioUrl,
     definitions,
-    examples,
-    extras,
+    examples: examples.length > 0 ? examples : undefined,
+    extras: extras.length > 0 ? extras : undefined,
     source: "youdao",
     sourceName: "有道词典（含柯林斯英汉双解）",
     sourceUrl,
@@ -662,12 +798,6 @@ function formatPlainResults(
   return sections.join("\n\n").trim();
 }
 
-/**
- * 渲染 Pick2Anki 风格的结构化富文本卡片 HTML：
- * - 顶部栏：📖 在线词典 + 蓝字词头
- * - 分词典卡片：蓝色标题 + 灰色来源链接 + 蓝底白字词性徽章 + 释义
- * - 浅蓝灰圆角例句框：加粗命中单词 + 蓝字中文翻译
- */
 function renderPick2AnkiHtml(
   word: string,
   results: DictResult[],
@@ -720,7 +850,9 @@ function renderPick2AnkiHtml(
           : "";
 
       const divider =
-        idx > 0 ? "margin-top:10px;padding-top:10px;border-top:1px solid #e5e7eb;" : "";
+        idx > 0
+          ? "margin-top:10px;padding-top:10px;border-top:1px solid #e5e7eb;"
+          : "";
 
       return `
         <div style="${divider}">
