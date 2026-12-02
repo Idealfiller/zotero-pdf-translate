@@ -345,7 +345,10 @@ function isPick2AnkiPhrase(raw: string): boolean {
 
 function setDefaultService(task: TranslateTask) {
   if (getPref("enableDict")) {
-    const dictSource = getPref("dictSource") as string;
+    const rawDictSource = getPref("dictSource") as string;
+    const dictSource = addon.data.translate.services.getServiceById(rawDictSource)
+      ? rawDictSource
+      : "pick2ankidict";
     const usePhrase =
       dictSource === "pick2ankidict" &&
       getPref("pick2ankidict.enablePhrase" as any) !== false;
