@@ -122,6 +122,12 @@ function parseHTML(html: string): Document {
   return new DOMParser().parseFromString(html, "text/html");
 }
 
+function queryAll(root: Document | Element, selector: string): Element[] {
+  return (Array.from(root.querySelectorAll(selector)) as Element[]).filter(
+    Boolean,
+  );
+}
+
 async function fetchText(url: string): Promise<string> {
   const res = await Zotero.HTTP.request("GET", url, {
     headers: {
@@ -284,7 +290,7 @@ async function lookupBing(word: string): Promise<DictResult | null> {
     .replace(/^英\s*/, "")
     .replace(/^\[|\]$/g, "");
 
-  for (const li of Array.from(qdef.querySelectorAll("ul > li"))) {
+  for (const li of queryAll(qdef, "ul > li")) {
     const pos = cleanText(li.querySelector(".pos")?.textContent);
     const def = cleanText(li.querySelector(".def")?.textContent);
     if (!def || /^(web|网络)$/i.test(pos)) continue;
@@ -334,9 +340,7 @@ async function lookupCambridge(word: string): Promise<DictResult | null> {
   if (title.includes("doesn't have a definition")) return null;
 
   const definitions: DictDefinition[] = [];
-  for (const block of Array.from(
-    doc.querySelectorAll(".def-block.ddef_block"),
-  ).slice(0, 6)) {
+  for (const block of queryAll(doc, ".def-block.ddef_block").slice(0, 6)) {
     const meaning = cleanText(
       block.querySelector(".def.ddef_d.db")?.textContent,
     );
@@ -397,10 +401,7 @@ async function lookupCollins(word: string): Promise<DictResult | null> {
 
   const doc = parseHTML(html);
   const definitions: DictDefinition[] = [];
-  for (const sense of Array.from(doc.querySelectorAll(".hom .sense")).slice(
-    0,
-    6,
-  )) {
+  for (const sense of queryAll(doc, ".hom .sense").slice(0, 6)) {
     const pos = cleanText(
       sense.querySelector("[class*='gram'], [class*='pos'], [class*='type']")
         ?.textContent,
@@ -408,9 +409,9 @@ async function lookupCollins(word: string): Promise<DictResult | null> {
     const enDef = cleanText(
       sense.querySelector(".def, .cobuild")?.textContent,
     );
-    const zhEl = Array.from(
-      sense.querySelectorAll(".lang, .cit-type-translation"),
-    ).find((el) => /[\u4e00-\u9fa5]/.test(el.textContent || ""));
+    const zhEl = queryAll(sense, ".lang, .cit-type-translation").find((el) =>
+      /[\u4e00-\u9fa5]/.test(el.textContent || ""),
+    );
     const zhDef = cleanText(zhEl?.textContent);
     const example = cleanText(
       sense.querySelector(".cit-type-example .quote")?.textContent,
@@ -472,10 +473,9 @@ async function lookupOxford(word: string): Promise<DictResult | null> {
     doc.querySelector(".pos, .top-container .pos, .webtop .pos")?.textContent,
   );
   const definitions: DictDefinition[] = [];
-  for (const sense of Array.from(
-    doc.querySelectorAll(
-      "li.sense, .senses_multiple > li, .senses > li, section .sense",
-    ),
+  for (const sense of queryAll(
+    doc,
+    "li.sense, .senses_multiple > li, .senses > li, section .sense",
   ).slice(0, 6)) {
     const meaning = cleanText(sense.querySelector(".def")?.textContent);
     if (!meaning) continue;
