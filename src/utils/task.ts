@@ -329,20 +329,46 @@ export function addTranslateAbstractTask(
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 
+function isPick2AnkiPhrase(raw: string): boolean {
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.length > 60) return false;
+  if (/[\u4e00-\u9fa5\n\r]/.test(cleaned)) return false;
+  let count = 0;
+  for (const s of segmenter.segment(cleaned)) {
+    if (s.isWordLike) {
+      count += 1;
+      if (count > 5) return false;
+    }
+  }
+  return count >= 1 && count <= 5;
+}
+
 function setDefaultService(task: TranslateTask) {
   if (getPref("enableDict")) {
-    let wordCount = 0;
-    for (const s of segmenter.segment(task.raw.trim())) {
-      if (s.isWordLike) {
-        if (wordCount >= 1) {
-          wordCount = 2;
-          break;
+    const dictSource = getPref("dictSource") as string;
+    const usePhrase =
+      dictSource === "pick2ankidict" &&
+      getPref("pick2ankidict.enablePhrase" as any) !== false;
+
+    let useDict = false;
+    if (usePhrase) {
+      useDict = isPick2AnkiPhrase(task.raw);
+    } else {
+      let wordCount = 0;
+      for (const s of segmenter.segment(task.raw.trim())) {
+        if (s.isWordLike) {
+          if (wordCount >= 1) {
+            wordCount = 2;
+            break;
+          }
+          wordCount = 1;
         }
-        wordCount = 1;
       }
+      useDict = wordCount === 1;
     }
-    if (wordCount === 1) {
-      task.service = getPref("dictSource") as string;
+
+    if (useDict) {
+      task.service = dictSource;
       task.candidateServices.push(getPref("translateSource") as string);
     } else {
       task.service = getPref("translateSource") as string;

@@ -16,6 +16,7 @@ import { Baidu } from "./baidu";
 import { BaiduField } from "./baidufield";
 import { Bing } from "./bing";
 import { BingDict } from "./bingdict";
+import { Pick2AnkiDict } from "./pick2ankidict";
 import { Caiyun } from "./caiyun";
 import { CambridgeDict } from "./cambridgedict";
 import { Claude } from "./claude";
@@ -51,6 +52,7 @@ import { DeepLCustom } from "./deeplcustom";
 import { DeepLX } from "./deeplx";
 
 const register: TranslateService[] = [
+  Pick2AnkiDict,
   Aliyun,
   Baidu,
   BaiduField,
