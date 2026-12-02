@@ -136,6 +136,16 @@ declare namespace _ZoteroTypes {
       "customGPT3.customParams": string;
       "customGPT3.temperature": string;
       "customGPT3.thinkingLevel": string;
+      "pick2ankidict.youdao": boolean;
+      "pick2ankidict.bing": boolean;
+      "pick2ankidict.cambridge": boolean;
+      "pick2ankidict.collins": boolean;
+      "pick2ankidict.oxford": boolean;
+      "pick2ankidict.includeExamples": boolean;
+      "pick2ankidict.includeExtras": boolean;
+      "pick2ankidict.enablePhrase": boolean;
+      "pick2ankidict.maxSources": number;
+      "pick2ankidict.maxExamples": number;
     };
   }
 }
